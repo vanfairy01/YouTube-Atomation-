@@ -1,0 +1,83 @@
+
+name: AI Documentary Automation
+
+on:
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: "Documentary topic"
+        required: true
+        type: string
+
+      num_scenes:
+        description: "Number of scenes"
+        required: true
+        default: "30"
+        type: string
+
+      style:
+        description: "Video visual style"
+        required: true
+        default: "Cinematic satellite map documentary, 4K vertical 9:16"
+        type: string
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Install Python dependencies
+        run: |
+          pip install -r requirements.txt
+
+      - name: Generate documentary
+        env:
+          TOPIC: ${{ inputs.topic }}
+          NUM_SCENES: ${{ inputs.num_scenes }}
+          VIDEO_STYLE: ${{ inputs.style }}
+
+          ELEVENLABS_API_KEY: ${{ secrets.ELEVENLABS_API_KEY }}
+          ELEVENLABS_VOICE_ID: ${{ secrets.ELEVENLABS_VOICE_ID }}
+
+          DAHONO_API_KEY: ${{ secrets.DAHONO_API_KEY }}
+          DAHONO_BASE_URL: ${{ secrets.DAHONO_BASE_URL }}
+          DAHONO_VIDEO_MODEL: ${{ secrets.DAHONO_VIDEO_MODEL }}
+
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+        run: |
+          python src/main.py \
+            --topic "$TOPIC" \
+            --num-scenes "$NUM_SCENES" \
+            --style "$VIDEO_STYLE"
+
+      - name: Upload final video
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: final-documentary-video
+          path: output/final-video.mp4
+          retention-days: 14
+
+      - name: Upload debug files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: documentary-debug-files
+          path: output/
+          retention-days: 7
+          if-no-files-found: ignore
