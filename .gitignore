@@ -1,9 +1,6 @@
-
-.env
 __pycache__/
 *.pyc
 output/
-*.mp4
-*.mp3
+models/
+.env
 *.log
-.DS_Store
