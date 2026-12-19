@@ -2,15 +2,15 @@
   "scenes": [
     {
       "id": 1,
-      "title": "इतिहास की शुरुआत",
-      "narration": "आज हम इतिहास की एक ऐसी कहानी जानेंगे जिसने दुनिया का नक्शा हमेशा के लिए बदल दिया।",
-      "visual_note": "The beginning of a historical journey"
+      "title": "रूस का उदय",
+      "narration": "रूस का इतिहास एक छोटे से राज्य से शुरू होकर दुनिया की सबसे बड़ी ताकतों में शामिल होने तक पहुँचा।",
+      "visual_note": "Cinematic satellite map of Eastern Europe, highlighting the early Russian lands."
     },
     {
       "id": 2,
-      "title": "एक नया युग",
-      "narration": "इस कहानी की शुरुआत एक ऐसे दौर से होती है जब दुनिया की राजनीतिक सीमाएं तेजी से बदल रही थीं।",
-      "visual_note": "Political borders and historical transformation"
+      "title": "एक विशाल साम्राज्य",
+      "narration": "समय के साथ रूसी शासकों ने अपने क्षेत्र का विस्तार किया और एक विशाल साम्राज्य की नींव रखी।",
+      "visual_note": "Animated satellite map showing the expansion of Russian territory across Eurasia."
     }
   ]
 }
