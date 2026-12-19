@@ -1,23 +1,45 @@
 import os
+import re
 import json
 import wave
 import argparse
 import subprocess
-import textwrap
-import glob
-
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
+from datetime import date, timedelta
+
+import requests
+from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageEnhance
 
 ROOT = Path(".")
 OUTPUT = ROOT / "output"
+ASSETS = ROOT / "assets"
 SCENES = ROOT / "scenes" / "story.json"
 MODEL = ROOT / "models" / "hi_IN-pratham-medium.onnx"
 
 W, H = 1080, 1920
 FPS = 30
+DURATION = 10
 SCENE_COUNT = 2
-SCENE_DURATION = 10
+
+HEADERS = {
+    "User-Agent": "DocumentaryVideoGenerator/1.0 (educational project)"
+}
+
+# Approximate coordinates for commonly used documentary topics.
+PLACES = {
+    "russia": (60, 100),
+    "alaska": (64, -150),
+    "america": (39, -98),
+    "united states": (39, -98),
+    "india": (22, 79),
+    "andaman": (11.7, 92.7),
+    "everest": (27.9, 86.9),
+    "china": (35, 103),
+    "japan": (36, 138),
+    "france": (46, 2),
+    "egypt": (26, 30),
+    "canada": (56, -106),
+}
 
 
 def run(command):
@@ -30,6 +52,17 @@ def run(command):
         raise RuntimeError(result.stderr[-4000:])
 
 
+def get_json(url, params):
+    response = requests.get(
+        url,
+        params=params,
+        headers=HEADERS,
+        timeout=45
+    )
+    response.raise_for_status()
+    return response.json()
+
+
 def load_scenes():
     with open(SCENES, encoding="utf-8") as f:
         data = json.load(f)
@@ -38,248 +71,361 @@ def load_scenes():
 
     if len(scenes) != SCENE_COUNT:
         raise ValueError(
-            f"Exactly {SCENE_COUNT} scenes required. "
-            f"Found {len(scenes)}"
+            f"Exactly 2 scenes required. Found {len(scenes)}"
         )
 
     for i, scene in enumerate(scenes, 1):
+        scene["id"] = i
         for field in ("title", "narration", "visual_note"):
             if not scene.get(field):
                 raise ValueError(
                     f"Scene {i}: {field} missing"
                 )
-        scene["id"] = i
 
-    return data
-
-
-def find_font(patterns, size):
-    for pattern in patterns:
-        matches = glob.glob(pattern, recursive=True)
-        if matches:
-            try:
-                return ImageFont.truetype(matches[0], size)
-            except Exception:
-                pass
-    return ImageFont.load_default()
+    return scenes
 
 
-def hindi_font(size):
-    return find_font([
-        "/usr/share/fonts/**/*Devanagari*Regular*.ttf",
-        "/usr/share/fonts/**/*Devanagari*.ttf"
-    ], size)
+def topic_coordinates(topic):
+    key = topic.lower()
 
+    for name, coordinates in PLACES.items():
+        if name in key:
+            return coordinates
 
-def english_font(size):
-    return find_font([
-        "/usr/share/fonts/**/*NotoSans-Regular.ttf",
-        "/usr/share/fonts/**/*DejaVuSans.ttf"
-    ], size)
-
-
-def draw_background(draw):
-    for y in range(H):
-        p = y / H
-        color = (
-            int(5 + p * 5),
-            int(13 + p * 12),
-            int(27 + p * 18)
+    # Try location search for topics not in the local list.
+    try:
+        data = get_json(
+            "https://nominatim.openstreetmap.org/search",
+            {
+                "q": topic,
+                "format": "json",
+                "limit": 1
+            }
         )
-        draw.line((0, y, W, y), fill=color)
+        if data:
+            return (
+                float(data[0]["lat"]),
+                float(data[0]["lon"])
+            )
+    except Exception as error:
+        print("Location search warning:", error)
 
-    for x in range(0, W, 90):
+    print("Using world overview map.")
+    return (25, 20)
+
+
+def download_satellite(topic, destination):
+    lat, lon = topic_coordinates(topic)
+
+    # NASA GIBS true-colour satellite image.
+    # A broad regional view is used for the documentary.
+    lat_span = 18
+    lon_span = 25
+
+    bbox = (
+        lon - lon_span,
+        lat - lat_span,
+        lon + lon_span,
+        lat + lat_span
+    )
+
+    image_date = (date.today() - timedelta(days=5)).isoformat()
+
+    params = {
+        "SERVICE": "WMS",
+        "VERSION": "1.1.1",
+        "REQUEST": "GetMap",
+        "LAYERS": "MODIS_Terra_CorrectedReflectance_TrueColor",
+        "STYLES": "",
+        "SRS": "EPSG:4326",
+        "BBOX": ",".join(str(x) for x in bbox),
+        "WIDTH": "1200",
+        "HEIGHT": "1000",
+        "FORMAT": "image/jpeg",
+        "TIME": image_date
+    }
+
+    url = (
+        "https://gibs.earthdata.nasa.gov/"
+        "wms/epsg4326/best/wms.cgi"
+    )
+
+    try:
+        response = requests.get(
+            url,
+            params=params,
+            headers=HEADERS,
+            timeout=90
+        )
+        response.raise_for_status()
+
+        if not response.headers.get(
+            "Content-Type", ""
+        ).startswith("image/"):
+            raise RuntimeError("NASA returned a non-image response")
+
+        destination.write_bytes(response.content)
+
+        with Image.open(destination) as image:
+            image.verify()
+
+        print("NASA satellite image downloaded.")
+
+    except Exception as error:
+        print("NASA image unavailable:", error)
+        create_fallback_map(destination, topic)
+
+
+def create_fallback_map(destination, topic):
+    image = Image.new(
+        "RGB",
+        (1200, 1000),
+        (10, 28, 40)
+    )
+    draw = ImageDraw.Draw(image)
+
+    for x in range(0, 1200, 60):
         draw.line(
-            (x, 0, x, H),
-            fill=(19, 42, 57),
+            (x, 0, x, 1000),
+            fill=(30, 65, 75),
             width=1
         )
 
-    for y in range(0, H, 90):
+    for y in range(0, 1000, 60):
         draw.line(
-            (0, y, W, y),
-            fill=(19, 42, 57),
+            (0, y, 1200, y),
+            fill=(30, 65, 75),
             width=1
         )
 
-
-def draw_map(draw, scene_id):
-    # Stylized Eurasia land silhouette.
-    # This is an illustrative map graphic, not satellite imagery.
-    land = [
-        (80, 650), (145, 570), (240, 535),
-        (300, 465), (390, 490), (445, 430),
-        (520, 455), (570, 405), (650, 445),
-        (710, 410), (770, 460), (850, 430),
-        (925, 500), (1000, 520), (960, 600),
-        (890, 640), (850, 720), (760, 700),
-        (700, 770), (610, 740), (540, 790),
-        (460, 745), (380, 790), (300, 735),
-        (220, 760), (150, 710)
-    ]
-
-    draw.polygon(
-        land,
-        fill=(32, 67, 75),
-        outline=(91, 167, 170)
-    )
-
-    # Russia region highlighted.
-    if scene_id == 1:
-        region = [
-            (330, 520), (430, 475), (520, 470),
-            (610, 450), (700, 460), (790, 475),
-            (875, 510), (850, 575), (740, 590),
-            (650, 570), (560, 600), (470, 575),
-            (380, 590)
-        ]
-    else:
-        region = [
-            (270, 510), (390, 465), (520, 455),
-            (650, 435), (780, 455), (900, 500),
-            (940, 570), (850, 625), (720, 615),
-            (600, 650), (470, 620), (350, 640),
-            (260, 590)
-        ]
-
-    draw.polygon(
-        region,
-        fill=(26, 112, 132),
-        outline=(80, 225, 240)
-    )
-
-    # Border and exploration routes.
-    routes = [
-        [(350, 570), (460, 530), (580, 545),
-         (690, 510), (810, 540), (900, 555)],
-        [(400, 600), (500, 650), (630, 620),
-         (750, 660), (850, 610)]
-    ]
-
-    route = routes[scene_id - 1]
-
-    draw.line(
-        route,
-        fill=(255, 190, 85),
+    draw.ellipse(
+        (200, 200, 1000, 850),
+        fill=(27, 75, 76),
+        outline=(80, 180, 180),
         width=5
     )
 
-    for x, y in route:
-        draw.ellipse(
-            (x-9, y-9, x+9, y+9),
-            fill=(255, 220, 130),
-            outline=(255, 255, 255),
-            width=2
-        )
+    draw.text(
+        (70, 80),
+        "REGIONAL MAP UNAVAILABLE",
+        fill="white"
+    )
 
-    # Coordinate markers.
-    for x, y, label in [
-        (170, 500, "EUROPE"),
-        (690, 390, "RUSSIA"),
-        (870, 700, "ASIA")
-    ]:
-        draw.ellipse(
-            (x-5, y-5, x+5, y+5),
-            fill=(100, 225, 240)
-        )
-        draw.text(
-            (x+12, y-20),
-            label,
-            font=english_font(20),
-            fill=(180, 220, 225)
-        )
+    draw.text(
+        (70, 150),
+        topic.upper()[:45],
+        fill=(80, 220, 240)
+    )
+
+    image.save(destination)
 
 
-def create_visual(scene, output_path):
-    img = Image.new(
-        "RGB",
+def commons_search(query, destination):
+    """Find a freely accessible Wikimedia Commons image."""
+    try:
+        data = get_json(
+            "https://commons.wikimedia.org/w/api.php",
+            {
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": query + " filetype:bitmap",
+                "gsrnamespace": 6,
+                "gsrlimit": 15,
+                "prop": "imageinfo",
+                "iiprop": "url",
+                "iiurlwidth": 1200,
+                "format": "json"
+            }
+        )
+
+        pages = data.get("query", {}).get("pages", {})
+        candidates = []
+
+        for page in pages.values():
+            info = page.get("imageinfo", [{}])[0]
+            image_url = info.get("thumburl") or info.get("url")
+
+            if image_url:
+                candidates.append(image_url)
+
+        for image_url in candidates:
+            try:
+                response = requests.get(
+                    image_url,
+                    headers=HEADERS,
+                    timeout=45
+                )
+                response.raise_for_status()
+
+                destination.write_bytes(response.content)
+
+                with Image.open(destination) as image:
+                    image.verify()
+
+                print("Commons image downloaded:", query)
+                return True
+
+            except Exception:
+                continue
+
+    except Exception as error:
+        print("Commons search warning:", error)
+
+    return False
+
+
+def get_font(size, hindi=False):
+    candidates = []
+
+    if hindi:
+        candidates = [
+            "/usr/share/fonts/truetype/noto/"
+            "NotoSansDevanagari-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/"
+            "NotoSansDevanagariUI-Regular.ttf"
+        ]
+    else:
+        candidates = [
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        ]
+
+    for path in candidates:
+        if os.path.exists(path):
+            return ImageFont.truetype(path, size)
+
+    return ImageFont.load_default()
+
+
+def cover_image(source, size):
+    source = source.convert("RGB")
+    sw, sh = source.size
+    tw, th = size
+
+    scale = max(tw / sw, th / sh)
+    nw = int(sw * scale)
+    nh = int(sh * scale)
+
+    source = source.resize(
+        (nw, nh),
+        Image.Resampling.LANCZOS
+    )
+
+    left = (nw - tw) // 2
+    top = (nh - th) // 2
+
+    return source.crop(
+        (left, top, left + tw, top + th)
+    )
+
+
+def create_scene_image(scene, satellite_path,
+                       cartoon_path, history_path, output_path):
+
+    sid = scene["id"]
+
+    if sid == 1:
+        # Scene 1: Satellite map.
+        with Image.open(satellite_path) as source:
+            img = cover_image(source, (W, H))
+
+        img = ImageEnhance.Color(img).enhance(1.2)
+        img = ImageEnhance.Contrast(img).enhance(1.15)
+
+    else:
+        # Scene 2: Historical image with cartoon panel.
+        with Image.open(history_path) as source:
+            img = cover_image(source, (W, H))
+
+        img = ImageEnhance.Color(img).enhance(1.15)
+
+        panel = Image.new(
+            "RGBA",
+            (W, 650),
+            (5, 15, 27, 225)
+        )
+
+        with Image.open(cartoon_path) as source:
+            cartoon = cover_image(source, (360, 430))
+
+        panel.alpha_composite(
+            cartoon.convert("RGBA"),
+            (650, 120)
+        )
+
+        img = img.convert("RGBA")
+        img.alpha_composite(panel, (0, 1150))
+        img = img.convert("RGB")
+
+    # Dark cinematic title panel.
+    overlay = Image.new(
+        "RGBA",
         (W, H),
-        (5, 13, 25)
+        (0, 0, 0, 0)
+    )
+    draw = ImageDraw.Draw(overlay)
+
+    draw.rectangle(
+        (0, 0, W, 310),
+        fill=(0, 0, 0, 155)
     )
 
+    draw.rectangle(
+        (0, 1370, W, H),
+        fill=(0, 0, 0, 185)
+    )
+
+    img = img.convert("RGBA")
+    img.alpha_composite(overlay)
     draw = ImageDraw.Draw(img)
-    draw_background(draw)
 
-    # Header
     draw.text(
-        (65, 130),
-        "HISTORY DOCUMENTARY",
-        font=english_font( thirty := 30),
-        fill=(80, 220, 235)
+        (65, 100),
+        "CINEMATIC HISTORY DOCUMENTARY",
+        font=get_font(29),
+        fill=(100, 225, 245)
     )
 
     draw.text(
-        (65, 190),
-        f"SCENE {scene['id']:02d} / 02",
-        font=english_font(28),
-        fill=(180, 205, 215)
+        (65, 165),
+        f"SCENE {sid:02d} / 02",
+        font=get_font(27),
+        fill=(230, 235, 240)
     )
 
-    draw.line(
-        (65, 250, 1015, 250),
-        fill=(50, 150, 175),
-        width=3
-    )
-
-    # Main map
-    draw_map(draw, scene["id"])
-
-    # Map section label
     draw.text(
-        (65, 900),
-        "GEOGRAPHICAL EXPANSION",
-        font=english_font(25),
-        fill=(90, 210, 225)
+        (65, 1430),
+        scene["title"][:55],
+        font=get_font(65, hindi=True),
+        fill=(255, 255, 255),
+        stroke_width=2,
+        stroke_fill=(0, 0, 0)
     )
 
-    # Hindi title
-    title_font = hindi_font( seventy := 70)
-    title_lines = textwrap.wrap(
-        scene["title"],
-        width=17
-    )
+    note = scene["visual_note"][:150]
 
     draw.multiline_text(
-        (65, 1030),
-        "\n".join(title_lines),
-        font=title_font,
-        fill=(250, 252, 255),
-        spacing=22
-    )
-
-    # English visual note, to avoid broken Hindi glyphs.
-    draw.rounded_rectangle(
-        (55, 1390, 1025, 1640),
-        radius=22,
-        fill=(12, 30, 45),
-        outline=(40, 125, 145),
-        width=2
-    )
-
-    note = scene["visual_note"]
-    draw.multiline_text(
-        (85, 1450),
-        textwrap.fill(note, width=43),
-        font=english_font(29),
-        fill=(175, 205, 215),
-        spacing=18
+        (70, 1560),
+        note,
+        font=get_font(27),
+        fill=(200, 220, 230),
+        spacing=12
     )
 
     draw.text(
-        (65, 1740),
-        "HISTORY  •  MAPS  •  EXPLAINED",
-        font=english_font(25),
-        fill=(110, 180, 195)
+        (65, 1800),
+        "HISTORY • GEOGRAPHY • EXPLAINED",
+        font=get_font(24),
+        fill=(100, 220, 235)
     )
 
-    img = img.filter(ImageFilter.GaussianBlur(0.15))
-    img.save(output_path, quality=95)
+    img.convert("RGB").save(output_path, quality=95)
 
 
 def make_voice(text, output_path):
     if not MODEL.exists():
         raise FileNotFoundError(
-            f"Hindi voice model missing: {MODEL}"
+            f"Hindi Piper voice model missing: {MODEL}"
         )
 
     run([
@@ -295,10 +441,10 @@ def make_voice(text, output_path):
             audio.getframerate()
         )
 
-    if duration > SCENE_DURATION:
+    if duration > DURATION:
         print(
-            f"WARNING: narration is {duration:.1f}s; "
-            "it will be trimmed to 10 seconds."
+            f"Warning: narration is {duration:.1f}s "
+            "and will be trimmed to 10 seconds."
         )
 
 
@@ -313,7 +459,7 @@ def make_clip(image, audio, output):
         (
             "[0:v]"
             "zoompan="
-            "z='min(zoom+0.0005,1.10)':"
+            "z='min(zoom+0.0007,1.18)':"
             "d=300:"
             "s=1080x1920:"
             "fps=30,"
@@ -341,9 +487,7 @@ def combine(clips, output):
 
     with open(list_path, "w", encoding="utf-8") as f:
         for clip in clips:
-            f.write(
-                f"file '{clip.resolve()}'\n"
-            )
+            f.write(f"file '{clip.resolve()}'\n")
 
     run([
         "ffmpeg", "-y",
@@ -357,14 +501,53 @@ def combine(clips, output):
 
 def main(topic):
     OUTPUT.mkdir(parents=True, exist_ok=True)
+    ASSETS.mkdir(parents=True, exist_ok=True)
 
-    data = load_scenes()
-    clips = []
+    scenes = load_scenes()
 
     print("TOPIC:", topic)
-    print("TOTAL DURATION: 20 SECONDS")
+    print("DURATION: EXACTLY 20 SECONDS")
 
-    for scene in data["scenes"]:
+    satellite = ASSETS / "satellite.jpg"
+    cartoon = ASSETS / "cartoon.jpg"
+    history = ASSETS / "historical.jpg"
+
+    download_satellite(topic, satellite)
+
+    visual_query = scenes[1]["visual_note"]
+    title_query = scenes[1]["title"]
+
+    cartoon_found = commons_search(
+        f"{topic} cartoon illustration",
+        cartoon
+    )
+
+    if not cartoon_found:
+        cartoon_found = commons_search(
+            "historical cartoon illustration",
+            cartoon
+        )
+
+    history_found = commons_search(
+        f"{topic} {title_query} historical photograph",
+        history
+    )
+
+    if not history_found:
+        history_found = commons_search(
+            f"{topic} historical photograph",
+            history
+        )
+
+    if not cartoon_found:
+        cartoon = satellite
+
+    if not history_found:
+        history = satellite
+
+    clips = []
+
+    for scene in scenes:
         sid = scene["id"]
 
         print(f"Processing scene {sid}/2")
@@ -373,13 +556,29 @@ def main(topic):
         audio = OUTPUT / f"scene_{sid:02d}.wav"
         clip = OUTPUT / f"scene_{sid:02d}.mp4"
 
-        create_visual(scene, image)
-        make_voice(scene["narration"], audio)
-        make_clip(image, audio, clip)
+        create_scene_image(
+            scene,
+            satellite,
+            cartoon,
+            history,
+            image
+        )
+
+        make_voice(
+            scene["narration"],
+            audio
+        )
+
+        make_clip(
+            image,
+            audio,
+            clip
+        )
 
         clips.append(clip)
 
     final = OUTPUT / "final-documentary.mp4"
+
     combine(clips, final)
 
     print("VIDEO COMPLETE:", final)
